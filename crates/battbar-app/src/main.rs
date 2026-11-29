@@ -101,6 +101,10 @@ struct App {
     /// macOS 27: the pending nudge check (one-shot) and the frame before the nudge.
     geo_timer: Option<Retained<objc2_foundation::NSTimer>>,
     geo_before: Option<overflow::Rect>,
+    /// The frame with the image 1 pt wider (between the two steps of the round trip).
+    geo_grown: Option<overflow::Rect>,
+    /// Checks in a row that said "hidden" (collapse at `HIDDEN_CHECKS`).
+    geo_hidden: u32,
     /// What the item shows now (to draw it 1 pt wider for the nudge and back).
     bar_view: Option<ui::BarView>,
     /// The menu bar is not on screen for the user: screen locked, screen saver running,
@@ -1438,6 +1442,9 @@ impl App {
     }
 
     fn set_away(&mut self, bit: u8, away: bool) {
+        if std::env::var_os("BATTBAR_LOG").is_some() {
+            eprintln!("[{}] away bit {bit} {}", local_time(), if away { "on" } else { "off" });
+        }
         if away {
             self.away |= bit;
         } else {
@@ -1456,6 +1463,7 @@ impl App {
         if let Some(t) = self.geo_timer.take() {
             t.invalidate();
         }
+        self.geo_grown = None;
         if self.geo_before.take().is_some() {
             // A nudge was under way: put the image back first.
             self.geo_restore();
@@ -1474,6 +1482,9 @@ impl App {
     fn geo_start(&mut self) {
         self.geo_timer = None;
         if self.settings.display_mode() != DisplayMode::Expanded || !self.menu_bar_up() {
+            if std::env::var_os("BATTBAR_LOG").is_some() {
+                eprintln!("[{}] width nudge skipped: {:?}, away {}", local_time(), self.item_seen(), self.away);
+            }
             return; // no verdict while the menu bar is not shown; its return looks again
         }
         let Some(win) = self.item.as_ref().and_then(|i| i.button(self.mtm)).and_then(|b| b.window()) else {
@@ -1506,37 +1517,66 @@ impl App {
         }
     }
 
-    /// Read the edges after the nudge, put the width back, act on the verdict.
+    fn item_frame(&self) -> Option<overflow::Rect> {
+        let w = self.item.as_ref()?.button(self.mtm)?.window()?;
+        let f = w.frame();
+        Some(overflow::Rect {
+            x: f.origin.x,
+            y: f.origin.y,
+            w: f.size.width,
+            h: f.size.height,
+        })
+    }
+
+    /// First step done (1 pt wider): note the frame, draw the image back, read again a
+    /// moment later.
     fn geo_finish(&mut self) {
         self.geo_timer = None;
-        let Some(before) = self.geo_before.take() else { return };
-        let after = self
-            .item
-            .as_ref()
-            .and_then(|i| i.button(self.mtm))
-            .and_then(|b| b.window())
-            .map(|w| {
-                let f = w.frame();
-                overflow::Rect {
-                    x: f.origin.x,
-                    y: f.origin.y,
-                    w: f.size.width,
-                    h: f.size.height,
-                }
-            });
+        if self.geo_before.is_none() {
+            return;
+        }
+        self.geo_grown = self.item_frame();
         self.geo_restore();
-        let Some(after) = after else { return };
+        let block = block2::RcBlock::new(|_t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+            with_app(|a| a.geo_verdict());
+        });
+        let t = unsafe { objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.25, false, &block) };
+        self.geo_timer = Some(t);
+    }
+
+    /// Both steps done: judge the round trip; "hidden" collapses only when confirmed by
+    /// a second check 2 s later.
+    fn geo_verdict(&mut self) {
+        self.geo_timer = None;
+        let (Some(before), Some(grown)) = (self.geo_before.take(), self.geo_grown.take()) else {
+            return;
+        };
+        let Some(restored) = self.item_frame() else { return };
         if self.settings.display_mode() != DisplayMode::Expanded || !self.menu_bar_up() {
             return;
         }
-        let verdict = overflow::judge_nudge(before, after);
+        let verdict = overflow::judge_round_trip(before, grown, restored);
         if std::env::var_os("BATTBAR_LOG").is_some() {
-            eprintln!("[{}] width nudge: {before:?} -> {after:?}: {verdict:?}", local_time());
+            eprintln!(
+                "[{}] width nudge: {before:?} -> {grown:?} -> {restored:?}: {verdict:?}",
+                local_time()
+            );
         }
         match verdict {
-            overflow::Edges::Hidden => self.overflow_apply(Some(overflow::Outcome::Collapse), overflow::Timer::Keep),
-            overflow::Edges::Fits => self.overflow_apply(Some(overflow::Outcome::Fits), overflow::Timer::Keep),
-            overflow::Edges::Unknown => {}
+            overflow::Edges::Hidden => {
+                self.geo_hidden += 1;
+                if self.geo_hidden >= overflow::HIDDEN_CHECKS {
+                    self.geo_hidden = 0;
+                    self.overflow_apply(Some(overflow::Outcome::Collapse), overflow::Timer::Keep);
+                } else {
+                    self.geo_schedule(Some(2.0)); // confirm
+                }
+            }
+            overflow::Edges::Fits => {
+                self.geo_hidden = 0;
+                self.overflow_apply(Some(overflow::Outcome::Fits), overflow::Timer::Keep);
+            }
+            overflow::Edges::Unknown => self.geo_hidden = 0, // "in a row" means no gaps
         }
     }
 
@@ -1777,6 +1817,8 @@ fn main() {
         detection: overflow::detection(objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion),
         geo_timer: None,
         geo_before: None,
+        geo_grown: None,
+        geo_hidden: 0,
         bar_view: None,
         away: 0,
         overflow_timer: None,
@@ -1822,6 +1864,9 @@ fn main() {
     // Another space (leaving a full-screen app): the menu bar may be back with the item
     // still hidden; look again.
     let space_changed = block2::RcBlock::new(|_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+        if std::env::var_os("BATTBAR_LOG").is_some() {
+            eprintln!("[{}] active space changed", local_time());
+        }
         with_app(|a| a.on_menu_bar_context_changed(overflow::SETTLE.as_secs_f64()));
     });
     let _space_observer = unsafe {
@@ -1836,6 +1881,14 @@ fn main() {
     };
     // Another front app: its menus take more or less room (macOS 27 nudge check).
     let app_activated = block2::RcBlock::new(|_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+        if std::env::var_os("BATTBAR_LOG").is_some() {
+            let front = NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .and_then(|a| a.bundleIdentifier())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            eprintln!("[{}] app activated: {front}", local_time());
+        }
         with_app(|a| {
             if a.detection == overflow::Detection::Geometry {
                 a.on_menu_bar_context_changed(0.5);
@@ -1862,6 +1915,8 @@ fn main() {
         ("com.apple.screensaver.didstop", 2, false, true),
         ("NSWorkspaceScreensDidSleepNotification", 4, true, false),
         ("NSWorkspaceScreensDidWakeNotification", 4, false, false),
+        ("NSWorkspaceWillSleepNotification", 8, true, false),
+        ("NSWorkspaceDidWakeNotification", 8, false, false),
     ] {
         let block = block2::RcBlock::new(move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
             with_app(|a| a.set_away(bit, away));

@@ -238,6 +238,25 @@ pub fn reopen(settings: &mut battbar_core::Settings) -> Reopen {
     Reopen::Collapsed
 }
 
+/// A nudge there and back: the item drawn 1 pt wider (`grown`), then back (`restored`).
+/// Each step must change the width by 1 pt and both must agree; anything else (another
+/// item resizing next to battbar at the same moment, e.g. a menu bar meter, or battbar's
+/// own content changing) gives no verdict. A neighbour shrinking by 1 pt exactly while
+/// battbar grows would look like "left edge kept" once, not on the way back too.
+pub fn judge_round_trip(before: Rect, grown: Rect, restored: Rect) -> Edges {
+    let one = |a: Rect, b: Rect| ((b.w - a.w).abs() - 1.0).abs() < 0.5;
+    if !one(before, grown) || !one(grown, restored) {
+        return Edges::Unknown;
+    }
+    match (judge_nudge(before, grown), judge_nudge(grown, restored)) {
+        (a, b) if a == b => a,
+        _ => Edges::Unknown,
+    }
+}
+
+/// "Hidden" collapses only when this many checks in a row (2 s apart) say so.
+pub const HIDDEN_CHECKS: u32 = 2;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,5 +639,43 @@ mod tests {
         let mut fresh = Settings::default();
         assert_eq!(reopen(&mut fresh), Reopen::AlreadyCollapsed);
         assert!(!fresh.collapsed_for_space);
+    }
+
+    /// The round trip ignores a neighbour resizing during one step (meters such as CPU
+    /// or network speed change their width all the time, more so after waking).
+    #[test]
+    fn round_trip_needs_both_steps_to_agree() {
+        // Fits: right edge kept both ways.
+        let fits = [
+            rect(1298.0, 1410.0, 416.0, 30.0),
+            rect(1297.0, 1410.0, 417.0, 30.0),
+            rect(1298.0, 1410.0, 416.0, 30.0),
+        ];
+        assert_eq!(judge_round_trip(fits[0], fits[1], fits[2]), Edges::Fits);
+        // Hidden: left edge kept both ways.
+        let hidden = [
+            rect(898.0, 1410.0, 1516.0, 30.0),
+            rect(898.0, 1410.0, 1517.0, 30.0),
+            rect(898.0, 1410.0, 1516.0, 30.0),
+        ];
+        assert_eq!(judge_round_trip(hidden[0], hidden[1], hidden[2]), Edges::Hidden);
+        // An item that fits; the neighbour on the right shrinks by 1 pt exactly while
+        // battbar grows: the left edge stays on the way there ("hidden" for a single
+        // nudge), the right edge on the way back. No verdict.
+        let before = rect(1597.0, 1410.0, 186.0, 30.0);
+        let grown = rect(1597.0, 1410.0, 187.0, 30.0);
+        let restored = rect(1598.0, 1410.0, 186.0, 30.0);
+        assert_eq!(judge_nudge(before, grown), Edges::Hidden, "a single nudge is fooled");
+        assert_eq!(judge_round_trip(before, grown, restored), Edges::Unknown);
+        // battbar's own content changed during the check (measured after waking:
+        // 189 -> 187 pt instead of +1): no verdict.
+        assert_eq!(
+            judge_round_trip(
+                rect(1578.0, 1410.0, 189.0, 30.0),
+                rect(1580.0, 1410.0, 187.0, 30.0),
+                rect(1581.0, 1410.0, 186.0, 30.0)
+            ),
+            Edges::Unknown
+        );
     }
 }

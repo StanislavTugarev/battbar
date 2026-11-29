@@ -17,8 +17,9 @@ All notable changes to this project are documented here. The format follows
 - Opening battbar again while it runs (Spotlight, Applications) collapses it to one
   icon and says so — the way back when the menu bar has no room for all devices.
 - macOS 27: battbar notices that the menu bar has no room for the expanded item (macOS
-  27 no longer reports a hidden item; battbar widens its item by 1 pt and looks where
-  it goes) and collapses to one icon, as on earlier versions.
+  27 no longer reports a hidden item; battbar widens its item by 1 pt and back, twice,
+  and looks where it goes) and collapses to one icon, as on earlier versions. Nothing
+  happens while the menu bar is not shown (full screen, lock screen, sleep).
 - Each device's section in the menu says its type and status in words ("G502 X PLUS —
   mouse, 68%"), since macOS 27 shows no icons in menus.
 - Release candidates know their full version (e.g. `0.5.0-rc.1`): shown at the bottom

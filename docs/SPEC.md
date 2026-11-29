@@ -513,8 +513,15 @@ See [`DISCOVERY.md`](DISCOVERY.md).
     1 s (`OverflowGuard`), with the menu-bar guards below.
   - **macOS 27 and later: a 1-pt nudge.** macOS 27 keeps the occlusion bit set for a
     hidden item (DISCOVERY "macOS 27: can an app tell"). battbar draws the item's image
-    1 pt wider and reads the window's edges 0.25 s later: right edge kept → fits; left
-    edge kept → hidden (`overflow::judge_nudge`); anything else → no verdict. The image,
+    1 pt wider, reads the window's edges 0.25 s later, draws it back and reads again
+    (`overflow::judge_round_trip`): right edge kept both ways → fits; left edge kept both
+    ways → hidden; each step must change the width by exactly 1 pt; anything else → no
+    verdict. "Hidden" collapses only after **two checks in a row** 2 s apart
+    (`HIDDEN_CHECKS`; a check without verdict breaks the row). Since rc.5: menu bar
+    meters next to battbar (CPU, network speed) change their width all the time, more so
+    after waking; one of them shrinking by 1 pt exactly while battbar grows fooled a
+    single nudge into "hidden" (the likely cause of collapses after the Mac woke from
+    sleep with rc.4; not reproduced on demand). The image,
     not an explicit length, is widened: an explicit length changes the item's margins
     (+17 pt measured), which could itself push a just-fitting item out. Nudges run 1 s
     after the item's content changed (also right after start-up, once the items are
@@ -523,8 +530,9 @@ See [`DISCOVERY.md`](DISCOVERY.md).
     end of a screen saver or the displays waking; never while the menu bar is not shown.
   - **Menu bar not shown** (both): macOS 26's frame rule and macOS 27's menu bar window
     rule (below), plus `com.apple.screenIsLocked`/`Unlocked`,
-    `com.apple.screensaver.didstart`/`didstop` and
-    `NSWorkspaceScreensDidSleep`/`DidWakeNotification`.
+    `com.apple.screensaver.didstart`/`didstop`,
+    `NSWorkspaceScreensDidSleep`/`DidWakeNotification` and
+    `NSWorkspaceWillSleep`/`DidWakeNotification` (system sleep, dark wakes included).
   - **Checked on macOS 27.2.1** (2026-11-27): an item that fits stays (nudge "Fits"); an
     item too wide collapses with the notification; full-screen video, Mission Control,
     switching desktops, lock and unlock → no collapse (no nudge while the menu bar was

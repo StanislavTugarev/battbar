@@ -759,3 +759,18 @@ extra → "Hidden" (3599/1598 → 3599/1599), collapsed with the notification; f
 video, Mission Control, switching desktops, lock/unlock → no collapse, nudges only with
 the menu bar shown (11 between 13:55 and 13:56, all "Fits").
 
+**Collapses after sleep with rc.4** (2026-11-29). Twice the expanded item collapsed
+while the Mac slept: display off 17:26:39 → Idle Sleep 17:27:24 (dark wakes 17:43, 17:58)
+→ wake 18:12:52; display off 20:58:45 → Idle Sleep 21:01:48 → wake 21:08:20. Not
+reproduced on demand with the development build and a full log: display sleep (4 s,
+4 min) and `pmset sleepnow` (2.5 min) — nudges were skipped while displays slept or the
+screen was locked, and said "Fits" after waking. But right after waking one nudge saw the
+item's width change by −2 instead of +1 (189 → 187 pt): items were still being laid out.
+Next to battbar sit menu bar meters (iStat Menus: CPU, network speed) whose width changes
+constantly; a neighbour shrinking by 1 pt exactly while battbar grows by 1 pt keeps
+battbar's left edge, so a single nudge says "hidden". Since rc.5 the nudge goes there and
+back (both steps must agree, each exactly 1 pt) and "hidden" needs two checks in a row
+2 s apart; system sleep is also a "menu bar not shown" state. Checked: an item that fits
+→ "Fits" (1637/146 → 1636/147 → 1637/146); 1400 pt extra → "Hidden" twice (left edge 1749
+kept), collapsed.
+
